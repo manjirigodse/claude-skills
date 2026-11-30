@@ -167,3 +167,17 @@ Add entries with:  /note
 - 14 Errors:     try/catch around optional steps, locator.waitFor with fallback, toPass() retries, page.on('pageerror') to catch JS errors
 - 15 Logging:    page.on('console'|'pageerror'|'requestfinished'|'requestfailed') collected and attached; utils/logger.ts wraps steps + attach
 - Reports:       html reporter in playwright-report/ (open: npm run report); artifacts in test-results/
+
+================================================================
+[2026-11-30] ZOHO-TS: ZOHO PEOPLE WEEKLY TIMESHEET CLI (SETUP ON A NEW MACHINE)
+----------------------------------------------------------------
+- What:     Playwright+TS CLI that logs missing weekdays and sends the weekly timesheet for approval. User logs in by hand (OTP); asks y/N before saving and before sending.
+- Repo:     https://github.com/manjirigodse/zoho-timesheet (private, personal account). Clone with the personal SSH alias:
+- Command:  git clone git@github-personal:manjirigodse/zoho-timesheet.git "$HOME/Documents/Manjiri Workspace/zoho-timesheet"
+- Setup:    cd into it; npm install; npx playwright install chromium; cp config.example.json config.json; npm link   (npm link gives the global `zoho-ts` command)
+- Config:   edit config.json (gitignored): timeLogsUrl = copy from the Zoho People Time Logs page (people.zoho.in/<org>/zp#timetracker/mydata/timelogs-mode:list), plus project/job/description exactly as in the Weekly Log dropdowns. config.example.json only has placeholders.
+- Login:    zoho-ts login   (browser opens, enter password+OTP, session saved to .auth/state.json; repeat when "Session expired")
+- Run:      zoho-ts submit --dry-run first, then zoho-ts submit. Flags: --week previous, --skip DATE, --leave DATE, --no-send, --yes
+- Gotcha:   Zoho week is Sunday-Saturday. Weekly Log form always opens on the CURRENT week; script steps it to the target week.
+- Gotcha:   Full details (selectors, troubleshooting, how to re-record pages with npm run explore) are in the repo README.md - read it first.
+- Gotcha:   Push/clone must use host github-personal (not github.com) or the work SSH key is tried. Repo is under the personal GitHub account manjirigodse.

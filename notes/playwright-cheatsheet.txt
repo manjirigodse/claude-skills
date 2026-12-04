@@ -181,3 +181,15 @@ Add entries with:  /note
 - Gotcha:   Zoho week is Sunday-Saturday. Weekly Log form always opens on the CURRENT week; script steps it to the target week.
 - Gotcha:   Full details (selectors, troubleshooting, how to re-record pages with npm run explore) are in the repo README.md - read it first.
 - Gotcha:   Push/clone must use host github-personal (not github.com) or the work SSH key is tried. Repo is under the personal GitHub account manjirigodse.
+================================================================
+[2026-12-03] SUITE-DOCTOR SKILL (FIX FAILING PLAYWRIGHT SUITES)
+----------------------------------------------------------------
+- What:     /suite-doctor fixes a failing suite (PVTs, regression) by root-cause cluster, not test by test. Resumable across windows via a ledger.
+- Install:  skill lives in ~/.claude/skills/suite-doctor (SKILL.md, sd.mjs, references/worker-brief.md, references/xray-audit.md). Pushed to github manjirigodse/claude-skills.
+- Start:    SD="node $HOME/.claude/skills/suite-doctor/sd.mjs"; run from repo root. New product: $SD init <product> --suite "<what>" then $SD ingest <product> <ghRunUrl>.
+- Resume:   $SD resume <product> (digest under 40 lines); then $SD next <product>, $SD set <id|--cluster N> <state>, $SD note "..".
+- States:   new > triaged > in-progress > fixed-unverified > verified; exits: app-defect, needs-user, blocked-foundation, wontfix.
+- Phases:   0-baseline, 1-classify, 2-foundation, 3-xray-audit, 4-repair, 5-ship. Fix order: creds > config > data > shared POM > specs.
+- Knowledge: written per product in tests/<product>/knowledge/ (failure-signatures.json, areas/, pitfalls.md, sessions-and-users.md).
+- Sessions: saved logins in tests/<product>/.auth/ (8h); refresh with npx tsx tests/eforms/scripts/login-users.ts --env qa. One rejected login = stop (lockout).
+- Gotcha:   ~/.claude/skills also has untracked AWS skill folders; commit suite-doctor by name only (git add suite-doctor).

@@ -16,6 +16,7 @@ Goal: reach RTR (suite green and merge-ready) in the fewest wall-clock hours. **
 | Assistant | Hire when | Writes | Isolation | Model |
 |---|---|---|---|---|
 | `sd-ci-runner` | need a fresh CI run / re-run on a branch with env vars, measure the delta | ingest only | none | sonnet |
+| `sd-local-runner` | run specs on this machine in 1-3 sequential rounds that stop at the first red round, with/without HTML report, env vars, grep-invert; measure a fix or a flake | run folder only | none | haiku |
 | `sd-data-seeder` | cluster is `data-prereq` and the product can create the data | QA data, seed spec | worktree | sonnet |
 | `sd-diagnostician` | cluster needs a root cause (reproduce 1 member, classify, propose patch) | inbox only (no code) | none | sonnet |
 | `sd-spec-fixer` | diagnosis exists; apply fix, 3×, tsc | spec/POM in its worktree | worktree | sonnet |
@@ -29,13 +30,13 @@ Bench (not hired yet; add an agent file when the need appears): `sd-pr-shipper` 
 **Spawning.** `Agent(subagent_type: "<name>", run_in_background: true, prompt: <brief>)`; add `isolation: "worktree"` for spec-fixer and data-seeder. If a newly installed type is not recognised in this session, spawn `general-purpose` with the prompt "You are <name>: read and follow ~/.claude/skills/suite-doctor/agents/<name>.md" + the brief.
 
 ## 2. The wave loop
-1. **Pick the wave** from `sd next <product> --n 5` and `sd clusters`: independent units only (disjoint specs/POMs, no shared mutable login user: data-isolation rule 2). ≤4 concurrent worktree writers, ≤3 read-only assistants beside them.
+1. **Pick the wave** from `sd next <product> --n 5` and `sd clusters`: independent units only (disjoint specs/POMs, no shared mutable login user: data-isolation rule 2). ≤4 concurrent worktree writers, ≤3 read-only assistants beside them, **≤2 local runs at once** (one machine) and never two runs, local or CI, on the same login user (data-isolation rule 2, lockout).
 2. **Dispatch** each: `D=$(sd dispatch <product> <agent> "<task>" --ids EF-1,EF-2)`, put `D` in the brief, spawn in background. Several independent spawns go in ONE message. `sd set --cluster N in-progress` for fixer targets.
 3. **While they work, you plan** (this is your job, do not idle-wait or poll): classify the next clusters with `sd match` and `knowledge/`, write the next wave's briefs, batch the user decisions into ONE `AskUserQuestion`, spot clusters whose foundation (data/config) must land first and queue the seeder/ci-runner for them, draft the MR/evidence plan, reorder `plan.md` (`~/.claude/suite-doctor/<product>/plan.md`: waves, owner, dependency, ETA). Do NOT edit files an in-flight assistant owns, and do not run the same Playwright specs they run.
 4. **On each completion notice:** read only its ≤5-line message, then `sd drain <product>` (mechanical) or dispatch `sd-ledger-clerk` when knowledge upkeep is due (after each wave, not each assistant). Handle `ASKS`, update `plan.md`, dispatch the next dependent assistant (diagnostician → spec-fixer → xray-auditor → verifier).
 5. **Stop and report** at wave boundaries or when a user decision/app defect blocks: wins, what is in flight, next wave, decisions needed. End of window: clerk writes the handoff `sd note`.
 
-Typical pipeline per cluster: `diagnostician → (data-seeder if data-prereq) → spec-fixer → [xray-auditor] → verifier`. Per batch: one `ci-runner` after merging/pushing to measure the delta (ask the user before anything is pushed).
+Typical pipeline per cluster: `diagnostician → (data-seeder if data-prereq) → spec-fixer → [local-runner 3× for a quick check] → [xray-auditor] → verifier`. `sd-local-runner` = quick local measurement (`tools/localrun.sh`); `sd-verifier` = merge evidence (`verify3x.sh`, zip); `sd-ci-runner` = the real runner on GitHub. Per batch: one `ci-runner` after merging/pushing to measure the delta (ask the user before anything is pushed).
 
 ## 3. Brief template (the assistant knows nothing else)
 ```

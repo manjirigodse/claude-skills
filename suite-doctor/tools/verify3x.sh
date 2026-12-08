@@ -29,7 +29,7 @@ EXTRA=(); [ -n "${GREP_INVERT:-}" ] && EXTRA=(--grep-invert "$GREP_INVERT")
 
 HEADLESS=true TEST_ENV=${TEST_ENV:-qa} RETRIES=0 POST_RESULT_TO_XRAY=false OP_FRESHNESS_CHECK_INTERVAL_MINUTES=100000 \
 PLAYWRIGHT_HTML_REPORT="$OUT/html-report" PLAYWRIGHT_HTML_OPEN=never PLAYWRIGHT_JUNIT_OUTPUT_FILE="$OUT/junit.xml" \
-  npx playwright test "$@" "${EXTRA[@]}" --repeat-each=3 --project=Chrome --trace=off --reporter=list,html,junit \
+  npx playwright test "$@" ${EXTRA[@]+"${EXTRA[@]}"} --repeat-each=3 --project=Chrome --trace=off --reporter=list,html,junit \
   > "$OUT/run.log" 2>&1
 CODE=$?; echo "EXIT:$CODE" >> "$OUT/run.log"
 

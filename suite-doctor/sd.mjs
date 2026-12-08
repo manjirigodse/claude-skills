@@ -19,6 +19,11 @@
  *   phase    <product> <0-5|name>              record the current phase
  *   match    <product> "<error text>"          look the text up in the knowledge signatures
  *   sessions <product> [--env qa]              saved login sessions and their age
+ *   dispatch <product> <agent> "<task>" [--ids a,b] [--bg <taskId>]   record an assistant going out (prints D<n>)
+ *   landed   <product> <D<n>> "<outcome>"      record that the assistant returned (removes it from in-flight)
+ *   inflight <product>                         assistants currently out
+ *   drain    <product>                         apply every assistant result in inbox/ (results, landed, signatures, defects), then archive
+ *   apply    <product> <file.json>             batch-apply an assistant's result block (clerk only; see references/result-contract.md)
  *
  * States:  new -> triaged -> in-progress -> fixed-unverified -> verified
  *          side exits: app-defect | needs-user | blocked-foundation | wontfix
@@ -81,7 +86,7 @@ function classify(sigs, text) {
 }
 
 // ---------- ingest ----------
-function runIdFrom(x) { const m = String(x).match(/runs\/(\d+)/); return m ? m[1] : String(x).replace(/\D/g, ""); }
+function runIdFrom(x) { const m = String(x).match(/runs\/(\d+)/); return m ? m[1] : /^[A-Za-z][\w.-]*$/.test(String(x)) ? String(x) : String(x).replace(/\D/g, ""); }
 
 function fetchLog(product, runId, repo, logFile) {
   const cache = path.join(dirOf(product), "logs", `${runId}.log`);
@@ -127,7 +132,7 @@ function parseLog(text) {
   const rec = (head, body) => {
     const parts = head.split(" › ").map((s) => s.trim());
     const loc = parts[0].match(/^(.+?\.spec\.ts):(\d+):\d+$/);
-    const spec = loc ? loc[1] : parts[0], line = loc ? +loc[2] : 0;
+    const spec = (loc ? loc[1] : parts[0]).replace(/\\/g, "/"), line = loc ? +loc[2] : 0;
     const title = parts.slice(1).join(" › ");
     const testTitle = parts.length > 2 ? parts[parts.length - 2] : parts[parts.length - 1];
     const step = parts.length > 3 ? parts[parts.length - 1].slice(0, 90) : "";
@@ -264,6 +269,10 @@ function cmdResume(product) {
   if (inprog.length) console.log("--- IN PROGRESS (resume these first): " + inprog.map((t) => t.id).join(" "));
   const nu = tests(L).filter((t) => t.state === "needs-user");
   if (nu.length) console.log("--- NEEDS USER DECISION: " + nu.map((t) => `${t.id}(${(t.note || "").slice(0, 50)})`).join(" "));
+  if ((L.inflight || []).length) {
+    console.log("--- IN FLIGHT (assistants out; if this is a NEW window they are dead, re-dispatch or `landed` them):");
+    L.inflight.forEach((d) => console.log(`${d.id} ${d.agent} since ${d.at.slice(5, 16)} [${(d.ids || []).join(",")}] ${d.task.slice(0, 80)}`));
+  }
   console.log("--- last notes");
   (L.notes || []).slice(-3).forEach((n) => console.log(`[${n.at.slice(0, 16)}] ${n.text}`));
   console.log("--- sessions");
@@ -298,6 +307,90 @@ function cmdSet(product, pos, flags) {
   console.log(`${targets.length} test(s) -> ${state}`);
 }
 
+// ---------- assistants (dispatch board + batch apply) ----------
+function cmdDispatch(product, rest, flags) {
+  const [agent, ...t] = rest;
+  if (!agent || !t.length) die('usage: dispatch <product> <agent> "<task>" [--ids a,b]');
+  const L = load(product);
+  L.inflight = L.inflight || [];
+  L.dispatchSeq = (L.dispatchSeq || 0) + 1;
+  const d = { id: "D" + L.dispatchSeq, agent, task: t.join(" "), ids: flags.ids ? String(flags.ids).split(",") : [], bg: flags.bg || "", at: now() };
+  L.inflight.push(d);
+  save(product, L);
+  console.log(d.id);
+}
+function cmdLanded(product, rest) {
+  const [id, ...o] = rest;
+  const L = load(product);
+  const i = (L.inflight || []).findIndex((d) => d.id === id);
+  if (i < 0) die("no in-flight dispatch " + id);
+  const [d] = L.inflight.splice(i, 1);
+  L.notes.push({ at: now(), text: `${d.id} ${d.agent} landed: ${o.join(" ") || "(no outcome given)"}` });
+  save(product, L);
+  console.log(`${id} landed`);
+}
+function cmdApply(product, file) {
+  if (!file || !fs.existsSync(file)) die("usage: apply <product> <file.json>");
+  const R = JSON.parse(fs.readFileSync(file, "utf8"));
+  const L = load(product);
+  const bad = [];
+  let n = 0;
+  for (const r of R.results || []) {
+    const t = L.tests[r.id];
+    if (!t) { bad.push(`${r.id}: not in ledger`); continue; }
+    if (!STATES.has(r.state)) { bad.push(`${r.id}: bad state ${r.state}`); continue; }
+    if (r.state === "verified" && !r.evidence) { bad.push(`${r.id}: 'verified' needs "evidence": <verify3x folder>; otherwise use fixed-unverified`); continue; }
+    t.state = r.state;
+    if (r.bucket) t.bucket = r.bucket;
+    if (r.note) t.note = r.note;
+    if (r.evidence) t.evidence = r.evidence;
+    n++;
+  }
+  for (const d of R.landed || []) {
+    const i = (L.inflight || []).findIndex((x) => x.id === d);
+    if (i >= 0) L.inflight.splice(i, 1); else bad.push(`${d}: not in flight`);
+  }
+  for (const text of R.notes || []) L.notes.push({ at: now(), text });
+  if (R.phase) L.phase = R.phase;
+  save(product, L);
+  console.log(`applied: ${n} test(s), ${(R.notes || []).length} note(s), ${(R.landed || []).length} landed`);
+  bad.forEach((b) => console.log("SKIPPED " + b));
+}
+
+// inbox: assistants write <inbox>/<D>.json (never the ledger). drain applies them in name order, then moves them to inbox/done.
+function cmdDrain(product) {
+  const inbox = path.join(dirOf(product), "inbox");
+  const files = fs.existsSync(inbox) ? fs.readdirSync(inbox).filter((f) => f.endsWith(".json")).sort() : [];
+  if (!files.length) return console.log("inbox empty");
+  fs.mkdirSync(path.join(inbox, "done"), { recursive: true });
+  for (const f of files) {
+    const file = path.join(inbox, f);
+    let R;
+    try { R = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { console.log(`SKIPPED ${f}: invalid JSON (${e.message})`); continue; }
+    if (R.dispatch && !(R.landed || []).includes(R.dispatch)) R.landed = [...(R.landed || []), R.dispatch];
+    fs.writeFileSync(file, JSON.stringify(R));
+    console.log(`== ${f} (${R.agent || "?"})`);
+    cmdApply(product, file);
+    if ((R.signatures || []).length) {
+      const sf = path.join(knowledgeDir(product), "failure-signatures.json");
+      const K = JSON.parse(fs.readFileSync(sf, "utf8"));
+      for (const g of R.signatures) {
+        if (!g.id || !g.match || !g.bucket) { console.log(`SKIPPED signature without id/match/bucket`); continue; }
+        if (K.signatures.some((x) => x.id === g.id)) { console.log(`signature ${g.id} already exists (clerk: merge by hand)`); continue; }
+        K.signatures.push({ id: g.id, match: g.match, bucket: g.bucket, meaning: g.meaning || "", fix: g.fix || "", verified: g.verified === true, evidence: g.evidence || "" });
+        console.log(`signature ${g.id} added (verified=${g.verified === true})`);
+      }
+      fs.writeFileSync(sf, JSON.stringify(K, null, 2) + "\n");
+    }
+    if ((R.defects || []).length) {
+      fs.appendFileSync(path.join(dirOf(product), "defects.md"), R.defects.map((d) => `- [${now().slice(0, 10)}] ${(d.ids || [d.id]).join(",")}: ${d.summary} | evidence: ${d.evidence || "-"}\n`).join(""));
+      console.log(`${R.defects.length} defect(s) -> defects.md`);
+    }
+    if ((R.asks || []).length) console.log("ASKS (user decisions): " + R.asks.join(" | "));
+    fs.renameSync(file, path.join(inbox, "done", f));
+  }
+}
+
 // ---------- dispatch ----------
 const { pos: P, flags: F } = parseArgs(process.argv.slice(2));
 const [cmd, product, ...rest] = P;
@@ -324,5 +417,10 @@ switch (cmd) {
   case "phase": { const L = load(product); L.phase = rest[0]; save(product, L); console.log("phase=" + rest[0]); break; }
   case "match": { const s = classify(loadSignatures(product), rest.join(" ")); console.log(s ? JSON.stringify(s, null, 1) : "no knowledge match"); break; }
   case "sessions": cmdSessions(product, F, false); break;
+  case "dispatch": cmdDispatch(product, rest, F); break;
+  case "landed": cmdLanded(product, rest); break;
+  case "inflight": (load(product).inflight || []).forEach((d) => console.log(`${d.id} ${d.agent} ${d.at.slice(0, 16)} [${(d.ids || []).join(",")}] ${d.task}`)); break;
+  case "drain": cmdDrain(product); break;
+  case "apply": cmdApply(product, rest[0]); break;
   default: die(`unknown command ${cmd}`);
 }
